@@ -17,6 +17,7 @@ odc-stac
 
    api.rst
    examples.rst
+   geoparquet.rst
    benchmarking.rst
 
 .. toctree::

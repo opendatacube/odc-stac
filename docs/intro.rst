@@ -17,7 +17,7 @@ Load STAC :py:class:`pystac.Item`\s into :py:class:`xarray.Dataset`.
    xx.red.plot.imshow(col="time")
 
 
-See :py:func:`odc.stac.load`.
+See :py:func:`odc.stac.load` or :doc:`geoparquet` for loading from STAC GeoParquet.
 
 
 Installation
@@ -29,6 +29,13 @@ Using pip
 .. code-block:: bash
 
    pip install odc-stac
+
+Optional extras are available for AWS support (``botocore``) and loading from
+STAC GeoParquet tables via ``GeoDataFrame`` or Apache Arrow (``geoparquet``):
+
+.. code-block:: bash
+
+   pip install 'odc-stac[botocore,geoparquet]'
 
 Using Conda
 ***********

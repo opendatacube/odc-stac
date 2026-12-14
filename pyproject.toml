@@ -48,7 +48,8 @@ docs = [
     "pandas",
     "distributed",
     "ipython",
-    "ipykernel"
+    "ipykernel",
+    "botocore"
 ]
 test = [
     "pytest",

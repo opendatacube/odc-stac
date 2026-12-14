@@ -366,6 +366,37 @@ def load(
        xx.red.plot.imshow(col="time", size=8, aspect=1)
 
 
+    .. rubric:: Loading from STAC GeoParquet
+
+    Query a STAC GeoParquet catalog with ``rustac``, DuckDB, or GeoPandas and pass the
+    resulting item dicts, Arrow stream, or ``GeoDataFrame`` directly to :func:`odc.stac.load`:
+
+    .. code-block:: python
+
+       import rustac
+       from odc import stac
+
+       # 1. Item dicts from rustac.DuckdbClient (no extra dependencies required)
+       items = rustac.DuckdbClient().search(
+           "https://data.source.coop/ausantarctic/ghrsst-mur-v2/ghrsst-mur-v2.parquet",
+           datetime="2025-01-01/2025-01-07",
+       )
+       xx = stac.load(items, bands=["analysed_sst"], chunks={"x": 4000, "y": 4000, "time": 1})
+
+    .. code-block:: python
+
+       import duckdb
+       import geopandas as gpd
+       from odc import stac
+
+       # 2. Arrow stream or GeoDataFrame (requires `pip install 'odc-stac[geoparquet]'`)
+       rel = duckdb.sql("SELECT * FROM read_parquet('catalog.parquet') WHERE \"eo:cloud_cover\" < 10")
+       xx = stac.load(rel, bands=["red", "green", "blue"], chunks={"x": 2048, "y": 2048})
+
+       gdf = gpd.read_parquet("catalog.parquet")
+       yy = stac.load(gdf[gdf["eo:cloud_cover"] < 10], bands=["red", "green", "blue"])
+
+
     .. rubric:: Example Optional Configuration
 
     Sometimes data source might be missing some optional STAC extensions. With ``stac_cfg=`` parameter
