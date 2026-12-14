@@ -47,6 +47,7 @@ dependencies:
   - nbsphinx
   - ipywidgets
   - jupytext
+  - botocore
 
   # dev
   - autoflake

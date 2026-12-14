@@ -48,6 +48,7 @@ docs = [
 
 [project.optional-dependencies]
 botocore = ["botocore"]
+geoparquet = ["stac-geoparquet"]
 docs = [
     "sphinx",
     "sphinx_rtd_theme",
@@ -57,7 +58,8 @@ docs = [
     "pandas",
     "distributed",
     "ipython",
-    "ipykernel"
+    "ipykernel",
+    "botocore"
 ]
 test = [
     "pytest",
@@ -74,7 +76,8 @@ test-all = [
     "pystac_client",
     "distributed",
     "geopandas",
-    "stackstac"
+    "stackstac",
+    "stac-geoparquet"
 ]
 
 [project.urls]

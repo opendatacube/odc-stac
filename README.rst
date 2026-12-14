@@ -42,6 +42,12 @@ To install with ``botocore`` support (for working with AWS):
 
    pip install 'odc-stac[botocore]'
 
+To install with ``stac-geoparquet`` support (for loading from GeoDataFrames and Arrow tables):
+
+.. code-block:: bash
+
+   pip install 'odc-stac[geoparquet]'
+
 
 Using Conda
 ~~~~~~~~~~~

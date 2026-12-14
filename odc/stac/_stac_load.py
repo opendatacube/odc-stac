@@ -34,7 +34,14 @@ from odc.geo.types import Unset
 from odc.loader import chunked_load, resolve_chunk_shape, resolve_load_cfg
 from odc.loader.types import Band_DType, ReaderDriverSpec
 
-from ._mdtools import ConversionConfig, _resolve_driver, output_geobox, parse_items
+from ._mdtools import (
+    ConversionConfig,
+    StacItemsInput,
+    _normalize_items,
+    _resolve_driver,
+    output_geobox,
+    parse_items,
+)
 from .model import BandQuery, ParsedItem, RasterCollectionMetadata
 
 DEFAULT_CHUNK_FOR_LOAD = 2048
@@ -80,7 +87,7 @@ def patch_urls(
 
 # pylint: disable=too-many-arguments,too-many-locals,too-many-statements
 def load(
-    items: Iterable[pystac.item.Item],
+    items: StacItemsInput,
     bands: str | Sequence[str] | None = None,
     *,
     groupby: Groupby | None = "time",
@@ -136,7 +143,11 @@ def load(
 
 
     :param items:
-       Iterable of STAC :class:`~pystac.item.Item` to load
+       STAC items to load. Accepts an iterable of :class:`~pystac.item.Item` or
+       STAC item dicts, a single :class:`~pystac.item.Item` or item dict, a
+       ``FeatureCollection`` dict or :class:`~pystac.item_collection.ItemCollection`,
+       or a STAC GeoParquet ``DataFrame``/``GeoDataFrame`` or Arrow table/stream
+       (``__arrow_c_stream__``, requires optional ``stac-geoparquet``)
 
     :param bands:
        List of band names to load, defaults to All. Also accepts
@@ -355,6 +366,37 @@ def load(
        xx.red.plot.imshow(col="time", size=8, aspect=1)
 
 
+    .. rubric:: Loading from STAC GeoParquet
+
+    Query a STAC GeoParquet catalog with ``rustac``, DuckDB, or GeoPandas and pass the
+    resulting item dicts, Arrow stream, or ``GeoDataFrame`` directly to :func:`odc.stac.load`:
+
+    .. code-block:: python
+
+       import rustac
+       from odc import stac
+
+       # 1. Item dicts from rustac.DuckdbClient (no extra dependencies required)
+       items = rustac.DuckdbClient().search(
+           "https://data.source.coop/ausantarctic/ghrsst-mur-v2/ghrsst-mur-v2.parquet",
+           datetime="2025-01-01/2025-01-07",
+       )
+       xx = stac.load(items, bands=["analysed_sst"], chunks={"x": 4000, "y": 4000, "time": 1})
+
+    .. code-block:: python
+
+       import duckdb
+       import geopandas as gpd
+       from odc import stac
+
+       # 2. Arrow stream or GeoDataFrame (requires `pip install 'odc-stac[geoparquet]'`)
+       rel = duckdb.sql("SELECT * FROM read_parquet('catalog.parquet') WHERE \"eo:cloud_cover\" < 10")
+       xx = stac.load(rel, bands=["red", "green", "blue"], chunks={"x": 2048, "y": 2048})
+
+       gdf = gpd.read_parquet("catalog.parquet")
+       yy = stac.load(gdf[gdf["eo:cloud_cover"] < 10], bands=["red", "green", "blue"])
+
+
     .. rubric:: Example Optional Configuration
 
     Sometimes data source might be missing some optional STAC extensions. With ``stac_cfg=`` parameter
@@ -405,8 +447,8 @@ def load(
 
     rdr, md_parser = _resolve_driver(driver, stac_cfg, with_properties=with_properties)
 
-    items = list(items)
-    _parsed = list(parse_items(items, md_plugin=md_parser))
+    _items = list(_normalize_items(items))
+    _parsed = list(parse_items(_items, md_plugin=md_parser))
 
     # Check we have all the bands of interest
     # will raise ValueError if no such band/alias
@@ -454,7 +496,7 @@ def load(
     # Time dimension
     ((mid_lon, _),) = gbox.extent.centroid.to_crs("epsg:4326").points
     _grouped_idx = _group_items(
-        items,
+        _items,
         _parsed,
         groupby,
         mid_lon,
