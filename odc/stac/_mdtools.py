@@ -19,6 +19,7 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Protocol,
     Sequence,
     Set,
     Tuple,
@@ -27,6 +28,7 @@ from typing import (
 )
 
 import numpy as np
+import pandas as pd
 import pystac.asset
 import pystac.collection
 import pystac.errors
@@ -79,6 +81,80 @@ from .model import (
 )
 
 ConversionConfig: TypeAlias = Dict[str, Any]
+
+
+class _ArrowStreamExportable(Protocol):
+    # pylint: disable=too-few-public-methods
+    def __arrow_c_stream__(self, requested_schema: Any = None) -> Any: ...
+
+
+StacItemLike: TypeAlias = Union[pystac.item.Item, Mapping[str, Any]]
+StacItemsInput: TypeAlias = Union[
+    StacItemLike,
+    Iterable[StacItemLike],
+    pd.DataFrame,
+    _ArrowStreamExportable,
+]
+
+
+def _as_stac_item(item: Any) -> pystac.item.Item:
+    if isinstance(item, pystac.item.Item):
+        return item
+    if isinstance(item, Mapping):
+        return pystac.item.Item.from_dict(dict(item))
+    raise TypeError(f"Expected pystac.Item or mapping, got {type(item).__name__!r}")
+
+
+def _from_geoparquet(table: Any) -> Iterator[pystac.item.Item]:
+    try:
+        import stac_geoparquet  # pylint: disable=import-outside-toplevel
+        from stac_geoparquet.arrow import (  # pylint: disable=import-outside-toplevel
+            stac_table_to_items,
+        )
+    except ImportError as exc:
+        raise ImportError(
+            "Loading from a DataFrame/GeoDataFrame or Arrow table requires 'stac-geoparquet'. "
+            "Install it with: pip install 'odc-stac[geoparquet]'"
+        ) from exc
+
+    if isinstance(table, pd.DataFrame):
+        if not table.empty:
+            yield from _normalize_items(stac_geoparquet.to_item_collection(table))
+    else:
+        yield from map(_as_stac_item, stac_table_to_items(table))
+
+
+def _normalize_items(items: StacItemsInput) -> Iterator[pystac.item.Item]:
+    if isinstance(items, pystac.item.Item):
+        yield items
+    elif isinstance(items, Mapping):
+        item_type = items.get("type")
+        if item_type == "FeatureCollection":
+            features = items.get("features")
+            if not isinstance(features, Iterable) or isinstance(
+                features, (str, bytes, Mapping)
+            ):
+                raise ValueError(
+                    "STAC FeatureCollection mapping must have an iterable 'features' field"
+                )
+            yield from map(_as_stac_item, features)
+        elif item_type == "Feature":
+            yield _as_stac_item(items)
+        else:
+            raise ValueError(
+                f"Expected STAC Feature or FeatureCollection mapping, got type={item_type!r}"
+            )
+    elif isinstance(items, pd.DataFrame) or callable(
+        getattr(items, "__arrow_c_stream__", None)
+    ):
+        yield from _from_geoparquet(items)
+    elif isinstance(items, Iterable) and not isinstance(items, (str, bytes)):
+        yield from map(_as_stac_item, items)
+    else:
+        raise TypeError(
+            f"Expected STAC items, FeatureCollection, GeoDataFrame, or Arrow table, got {type(items).__name__!r}"
+        )
+
 
 EPSG4326 = CRS("EPSG:4326")
 
@@ -738,7 +814,7 @@ class _CMDAssembler:
 
 
 def extract_collection_metadata(
-    item: pystac.item.Item,
+    item: StacItemLike,
     cfg: Optional[ConversionConfig] = None,
     md_plugin: MDParser | None = None,
 ) -> RasterCollectionMetadata:
@@ -754,6 +830,7 @@ def extract_collection_metadata(
     :param cfg: Optional user configuration
     :return: :py:class:`~odc.stac._model.RasterCollectionMetadata`
     """
+    item = _as_stac_item(item)
     _, md_plugin = _resolve_driver(None, cfg)
     proc = _CMDAssembler(md_plugin, _collection_id(item))
     proc.update(item)
@@ -762,7 +839,7 @@ def extract_collection_metadata(
 
 
 def parse_item(
-    item: pystac.item.Item,
+    item: StacItemLike,
     template: ConversionConfig | RasterCollectionMetadata | None = None,
     md_plugin: MDParser | None = None,
     asset_absolute_paths: bool = True,
@@ -774,6 +851,7 @@ def parse_item(
     :param cfg: Common collection level information
     :return: ``ParsedItem``
     """
+    item = _as_stac_item(item)
 
     if template is None or isinstance(template, dict):
         return next(parse_items([item], template, md_plugin))
@@ -895,7 +973,7 @@ def _parse_item(
 
 
 def parse_items(
-    items: Iterable[pystac.item.Item],
+    items: StacItemsInput,
     cfg: ConversionConfig | None = None,
     md_plugin: MDParser | None = None,
     asset_absolute_paths: bool = True,
@@ -907,7 +985,7 @@ def parse_items(
     """
     proc_cache: Dict[str, _CMDAssembler] = {}
 
-    for item in items:
+    for item in _normalize_items(items):
         collection_id = _collection_id(item)
         proc = proc_cache.get(collection_id, None)
         if proc is None:

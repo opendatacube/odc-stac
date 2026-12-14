@@ -772,3 +772,25 @@ def test_most_common_gbox() -> None:
         AnchorEnum.CENTER,
         None,
     )
+
+
+def test_parse_dict_and_feature_collection(
+    sentinel_stac_ms_with_raster_ext: pystac.item.Item,
+) -> None:
+    item = sentinel_stac_ms_with_raster_ext.clone()
+    item_dict = item.to_dict()
+
+    md_item = extract_collection_metadata(item)
+    md_dict = extract_collection_metadata(item_dict)
+    assert md_dict == md_item
+
+    parsed_item = parse_item(item)
+    parsed_dict = parse_item(item_dict)
+    assert parsed_dict == parsed_item
+
+    parsed_fc = list(
+        parse_items({"type": "FeatureCollection", "features": [item_dict]})
+    )
+    assert parsed_fc == [parsed_item]
+
+    assert list(parse_items({"type": "FeatureCollection", "features": []})) == []

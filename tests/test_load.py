@@ -1,10 +1,16 @@
 # pylint: disable=missing-module-docstring,redefined-builtin
+import copy
+import sys
+from pathlib import Path
+from types import MappingProxyType, SimpleNamespace
 from unittest.mock import MagicMock
 
+import pandas as pd
 import pystac
 import pystac.item
 import pytest
 import shapely.geometry
+import xarray as xr
 from dask.utils import ndeepmap
 from odc.geo.geobox import GeoBox
 from odc.geo.xr import ODCExtension
@@ -255,3 +261,175 @@ def test_resolve_load_cfg() -> None:
     )
     assert cfg["a"] == rlp("float32", -1, meta=_bands["a"])
     assert cfg["b"] == rlp("float64", None, dims=_bands["b"].dims, meta=_bands["b"])
+
+
+def test_stac_load_item_inputs(
+    sentinel_stac_ms_with_raster_ext: pystac.item.Item,
+) -> None:
+    item = sentinel_stac_ms_with_raster_ext.clone()
+    item_dict = item.to_dict()
+    snapshot = copy.deepcopy(item_dict)
+
+    params = {"crs": "EPSG:3857", "resolution": 100, "align": 0, "chunks": {}}
+    expected = stac_load([item], ["B02"], **params)  # type: ignore
+
+    for inp in (
+        [item_dict],
+        (d for d in [item_dict]),
+        item,
+        item_dict,
+        MappingProxyType(item_dict),
+        {"type": "FeatureCollection", "features": [item_dict]},
+        pystac.ItemCollection([item]),
+    ):
+        got = stac_load(inp, ["B02"], **params)  # type: ignore
+        xr.testing.assert_identical(got, expected)
+
+    # Caller dict must not be mutated
+    assert item_dict == snapshot
+
+    # Mixed [pystac.Item, dict]
+    item2_dict = copy.deepcopy(item_dict)
+    item2_dict["id"] = f"{item.id}-2"
+    item2_dict["properties"]["datetime"] = "2019-06-30T21:25:29.024000Z"
+    item2_dict["properties"]["eo:cloud_cover"] = 12.5
+    mixed = stac_load([item, item2_dict], ["B02"], **params)  # type: ignore
+    assert mixed.B02.shape[0] == 2
+
+    # groupby by property, custom callback, with_properties, and patch_url with dicts
+    grouped_prop = stac_load(
+        [item_dict, item2_dict],
+        ["B02"],
+        groupby="eo:cloud_cover",
+        with_properties=["eo:cloud_cover"],
+        **params,  # type: ignore
+    )
+    assert grouped_prop.B02.shape[0] == 2
+    assert list(grouped_prop["eo_cloud_cover"].values) == pytest.approx(
+        [0.314306, 12.5]
+    )
+
+    patch_url = MagicMock(return_value="https://example.com/f.tif")
+    grouped_cb = stac_load(
+        {"type": "FeatureCollection", "features": [item_dict, item2_dict]},
+        ["B02"],
+        groupby=lambda stac_item, _parsed, _idx: stac_item.properties["platform"],
+        patch_url=patch_url,
+        **params,  # type: ignore
+    )
+    assert grouped_cb.B02.shape[0] == 1
+    assert patch_url.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "bad_input,exc_type",
+    [
+        ("https://example.com/stac.parquet", TypeError),
+        (b"parquet", TypeError),
+        (Path("stac.parquet"), TypeError),
+        (123, TypeError),
+        ([123], TypeError),
+        ({"foo": "bar"}, ValueError),
+        ({"type": "FeatureCollection", "features": "bad"}, ValueError),
+        ([], ValueError),
+        ({"type": "FeatureCollection", "features": []}, ValueError),
+    ],
+)
+def test_stac_load_invalid_inputs(bad_input, exc_type) -> None:
+    with pytest.raises(exc_type):
+        stac_load(bad_input, ["B02"], crs="EPSG:3857", resolution=100, chunks={})
+
+
+def test_stac_load_geoparquet_missing_dep(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "stac_geoparquet", None)
+    monkeypatch.setitem(sys.modules, "stac_geoparquet.arrow", None)
+
+    fake_arrow = SimpleNamespace(__arrow_c_stream__=lambda requested_schema=None: None)
+    for inp in (pd.DataFrame({"id": ["x"]}), pd.DataFrame(), fake_arrow):
+        with pytest.raises(ImportError, match="stac-geoparquet"):
+            stac_load(inp, ["B02"], crs="EPSG:3857", resolution=100, chunks={})
+
+
+def test_stac_load_geoparquet_mocked(
+    monkeypatch: pytest.MonkeyPatch,
+    sentinel_stac_ms_with_raster_ext: pystac.item.Item,
+) -> None:
+    item = sentinel_stac_ms_with_raster_ext.clone()
+    item_dict = item.to_dict()
+    params = {"crs": "EPSG:3857", "resolution": 100, "align": 0, "chunks": {}}
+    expected = stac_load([item], ["B02"], **params)  # type: ignore
+
+    to_ic = MagicMock(return_value=pystac.ItemCollection([item]))
+    stac_table_to_items = MagicMock(return_value=iter([copy.deepcopy(item_dict)]))
+
+    fake_arrow_mod = SimpleNamespace(stac_table_to_items=stac_table_to_items)
+    fake_pkg = SimpleNamespace(to_item_collection=to_ic, arrow=fake_arrow_mod)
+
+    monkeypatch.setitem(sys.modules, "stac_geoparquet", fake_pkg)
+    monkeypatch.setitem(sys.modules, "stac_geoparquet.arrow", fake_arrow_mod)
+
+    df = pd.DataFrame({"id": [item.id]})
+    got_df = stac_load(df, ["B02"], **params)  # type: ignore
+    to_ic.assert_called_once_with(df)
+    xr.testing.assert_identical(got_df, expected)
+
+    # Also handle dict FeatureCollection return from to_item_collection
+    to_ic.reset_mock()
+    to_ic.return_value = {"type": "FeatureCollection", "features": [item_dict]}
+    got_df_fc = stac_load(df, ["B02"], **params)  # type: ignore
+    xr.testing.assert_identical(got_df_fc, expected)
+
+    # Empty DataFrame short-circuits cleanly to empty sequence -> ValueError in load()
+    to_ic.reset_mock()
+    with pytest.raises(ValueError, match="empty"):
+        stac_load(pd.DataFrame(), ["B02"], **params)  # type: ignore
+    to_ic.assert_not_called()
+
+    fake_arrow = SimpleNamespace(__arrow_c_stream__=lambda requested_schema=None: None)
+    got_arrow = stac_load(fake_arrow, ["B02"], **params)  # type: ignore
+    stac_table_to_items.assert_called_once_with(fake_arrow)
+    xr.testing.assert_identical(got_arrow, expected)
+
+
+def test_stac_load_stac_geoparquet_arrow_integration(
+    sentinel_stac_ms_with_raster_ext: pystac.item.Item,
+) -> None:
+    pa = pytest.importorskip("pyarrow")
+    sgp_arrow = pytest.importorskip("stac_geoparquet.arrow")
+
+    item = sentinel_stac_ms_with_raster_ext.clone()
+    item_dict = item.to_dict()
+    params = {"crs": "EPSG:3857", "resolution": 100, "align": 0, "chunks": {}}
+    expected = stac_load([item], ["B02"], **params)  # type: ignore
+
+    reader = sgp_arrow.parse_stac_items_to_arrow([item_dict])
+    got_reader = stac_load(reader, ["B02"], **params)  # type: ignore
+    xr.testing.assert_identical(got_reader, expected)
+
+    table = sgp_arrow.parse_stac_items_to_arrow([item_dict]).read_all()
+    got_table = stac_load(table, ["B02"], **params)  # type: ignore
+    xr.testing.assert_identical(got_table, expected)
+
+    empty_table = pa.Table.from_pylist([], schema=table.schema)
+    with pytest.raises(ValueError, match="empty"):
+        stac_load(empty_table, ["B02"], **params)  # type: ignore
+
+
+def test_stac_load_stac_geoparquet_geodataframe_integration(
+    sentinel_stac_ms_with_raster_ext: pystac.item.Item,
+) -> None:
+    gpd = pytest.importorskip("geopandas")
+    sgp = pytest.importorskip("stac_geoparquet")
+
+    item = sentinel_stac_ms_with_raster_ext.clone()
+    item_dict = item.to_dict()
+    params = {"crs": "EPSG:3857", "resolution": 100, "align": 0, "chunks": {}}
+    expected = stac_load([item], ["B02"], **params)  # type: ignore
+
+    gdf = sgp.to_geodataframe([item_dict])
+    got_gdf = stac_load(gdf, ["B02"], **params)  # type: ignore
+    xr.testing.assert_identical(got_gdf, expected)
+
+    empty_gdf = gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
+    with pytest.raises(ValueError, match="empty"):
+        stac_load(empty_gdf, ["B02"], **params)  # type: ignore
