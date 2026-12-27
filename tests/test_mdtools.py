@@ -474,6 +474,24 @@ def test_partial_proj_fallback(partial_proj_stac: pystac.item.Item) -> None:
         assert (asset_name, 1) in parsed.bands, f"Asset {asset_name} should be in bands"
 
 
+@pytest.mark.parametrize("new_band_first", [False, True])
+def test_new_band_without_proj_data(
+    partial_proj_stac: pystac.item.Item, new_band_first: bool
+) -> None:
+    # Items declare proj extension but have no proj:shape/transform,
+    # one of them has a band that the other one lacks
+    item = partial_proj_stac
+    item_extra = item.clone()
+    item_extra.assets["extra"] = next(iter(item.assets.values())).clone()
+    items = [item_extra, item] if new_band_first else [item, item_extra]
+
+    parsed = dict(zip([it is item_extra for it in items], parse_items(items)))
+
+    assert ("extra", 1) in parsed[True].bands
+    assert ("extra", 1) not in parsed[False].bands
+    assert len(parsed[True].bands) == len(parsed[False].bands) + 1
+
+
 def test_extract_md_raster_ext(
     sentinel_stac_ms_with_raster_ext: pystac.item.Item,
 ) -> None:

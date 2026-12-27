@@ -720,7 +720,8 @@ class _CMDAssembler:
         if len(new_assets) == 0:
             return
 
-        has_proj = has_proj_ext(item)
+        # First item decides if proj data is usable for the whole collection
+        has_proj = self.md.has_proj and has_proj_ext(item)
         new_data_assets: list[tuple[str, pystac.asset.Asset]] = []
         data_asset_names = set(n for n, _ in meta.bands)
         for name in new_assets:
